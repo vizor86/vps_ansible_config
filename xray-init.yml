@@ -1,0 +1,31 @@
+---
+- name: Init Xray service
+  hosts: all
+  become: true
+  tasks:
+  - name: Check if Xray service exists
+    stat:
+      path: /etc/systemd/system/xray.service
+    register: xray_service
+  - block:
+    - name: Install Xray server
+      shell: bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+    - name: Generate TLS certificate
+      command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -days
+          - "365"
+          - -nodes
+          - -keyout
+          - xray.key
+          - -out
+          - xray.crt
+          - -subj
+          - "/CN={{ vless_sni }}"
+        chdir: /usr/local/etc/xray
+    when: not xray_service.stat.exists

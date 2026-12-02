@@ -1,0 +1,10 @@
+/.idea/
+.DS_Store
+/4vps-nl.yml
+/inventories/*
+!/inventories/example.yml
+*.retry
+.env
+.vault_pass*
+*.key
+*.pem

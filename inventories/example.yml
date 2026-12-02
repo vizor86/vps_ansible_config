@@ -1,0 +1,12 @@
+---
+all:
+  hosts:
+    xray:
+      ansible_host: 192.0.2.10
+      ansible_user: deploy
+  vars:
+    vless_sni: xray.example.com
+    vless_remark: xray
+    UUIDs:
+      - name: client-1
+        id: "00000000-0000-4000-8000-000000000000"

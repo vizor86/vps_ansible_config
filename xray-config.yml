@@ -1,0 +1,70 @@
+---
+- name: Update Xray config file and restart service
+  hosts: all
+  become: true
+  vars:
+    vless_port: 443
+    vless_network: "tcp"
+    vless_flow: "xtls-rprx-vision"
+  tasks:
+    - name: Read the Xray service user
+      command: systemctl show xray.service --property=User --value
+      register: xray_service_user
+      changed_when: false
+      check_mode: false
+
+    - name: Give the Xray service user access to its TLS key
+      file:
+        path: /usr/local/etc/xray/xray.key
+        owner: "{{ (xray_service_user.stdout | trim) or 'root' }}"
+        mode: '0600'
+      notify: Restart Xray service
+
+    - name: Copy configuration file
+      diff: false
+      template:
+        src: config.json.j2
+        dest: /usr/local/etc/xray/config.json
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart Xray service
+
+    # ===== Динамически получаем SHA-256 отпечаток сертификата =====
+    - name: Get certificate SHA-256 fingerprint
+      command: openssl x509 -in /usr/local/etc/xray/xray.crt -noout -fingerprint -sha256
+      register: cert_fp
+      changed_when: false
+      check_mode: false
+
+    - name: Normalize the certificate fingerprint for VLESS
+      set_fact:
+        vless_cert_pin: "{{ cert_fp.stdout.split('=', 1)[-1] | trim | replace(':', '') | lower }}"
+
+    - name: Validate the certificate fingerprint
+      assert:
+        that:
+          - vless_cert_pin is match('^[0-9a-f]{64}$')
+        fail_msg: "OpenSSL did not return a valid SHA-256 certificate fingerprint."
+
+    # ===== Формируем VLESS URL одной строкой, без пробелов =====
+    - name: Build final VLESS URL
+      set_fact:
+        vless_url: >-
+          {{ 'vless://' ~ UUIDs[0].id ~ '@' ~ ansible_host ~ ':' ~ (vless_port | string) ~
+          '?security=tls&type=' ~ vless_network ~
+          '&encryption=none&flow=' ~ vless_flow ~
+          '&sni=' ~ vless_sni ~
+          '&pcs=' ~ vless_cert_pin ~
+          '#' ~ (vless_remark | default(inventory_hostname)) }}
+
+    - name: Show final VLESS URL
+      debug:
+        msg: "{{ vless_url }}"
+
+  handlers:
+    - name: Restart Xray service
+      systemd:
+        name: xray
+        state: restarted
+        enabled: true
