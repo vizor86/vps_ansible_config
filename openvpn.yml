@@ -2,6 +2,11 @@
 - name: Deploy OpenVPN and export a client profile
   hosts: all
   become: true
+  vars_prompt:
+    - name: openvpn_local_sudo_password
+      prompt: Local sudo password for the OpenVPN connection test (Enter if passwordless)
+      private: true
+      default: ''
   vars:
     openvpn_client: client
     openvpn_port: 1194
@@ -13,6 +18,29 @@
     openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
     openvpn_unit: openvpn-server@vps-vpn.service
     openvpn_local_binary: openvpn
+  pre_tasks:
+    - name: Verify controller privileges before deployment
+      delegate_to: localhost
+      run_once: true
+      when: not ansible_check_mode
+      block:
+        - name: Check that Ansible can become root locally
+          ansible.builtin.command: id -u
+          become: true
+          become_user: root
+          vars:
+            ansible_become_password: "{{ openvpn_local_sudo_password }}"
+          register: openvpn_local_uid
+          changed_when: false
+          failed_when: openvpn_local_uid.stdout | default('') != '0'
+      rescue:
+        - name: Explain how to authenticate to local sudo
+          become: false
+          ansible.builtin.fail:
+            msg: >-
+              The OpenVPN connection test requires root on the Ansible controller.
+              Enter your local password at the Local sudo password prompt.
+
   tasks:
     - name: Validate OpenVPN settings
       ansible.builtin.assert:
@@ -241,6 +269,9 @@
 
         - name: Verify a local OpenVPN connection using the exported profile
           become: true
+          become_user: root
+          vars:
+            ansible_become_password: "{{ openvpn_local_sudo_password }}"
           throttle: 1
           ansible.builtin.shell:
             cmd: |
