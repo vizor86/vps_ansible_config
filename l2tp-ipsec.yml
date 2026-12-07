@@ -1,0 +1,248 @@
+---
+- name: Deploy an L2TP over IPsec VPN
+  hosts: all
+  become: true
+  vars_prompt:
+    - name: l2tp_psk
+      prompt: IPsec shared secret (at least 24 characters)
+      private: true
+      confirm: true
+    - name: l2tp_password
+      prompt: VPN account password (at least 12 characters)
+      private: true
+      confirm: true
+  vars:
+    l2tp_account: "{{ l2tp_username | default('vpn') }}"
+    l2tp_gateway: "{{ l2tp_endpoint | default(ansible_host | default(inventory_hostname)) }}"
+    l2tp_subnet: 10.77.0.0/24
+    l2tp_reqid: 17701
+  tasks:
+    - name: Check that the host supports this deployment
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == 'Debian'
+          - ansible_facts.service_mgr == 'systemd'
+          - ansible_facts.default_ipv4.interface is defined
+          - l2tp_account is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - l2tp_gateway is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+
+    - name: Validate secrets before writing configuration
+      ansible.builtin.assert:
+        that:
+          - l2tp_psk is defined and l2tp_psk is match('^[A-Za-z0-9_+=.@/-]{24,128}$')
+          - l2tp_password is defined and l2tp_password is match('^[A-Za-z0-9_+=.@/-]{12,128}$')
+          - l2tp_psk != l2tp_password
+      no_log: true
+
+    - name: Install strongSwan, xl2tpd, PPP and nftables
+      ansible.builtin.apt:
+        name:
+          - strongswan-starter
+          - xl2tpd
+          - ppp
+          - nftables
+        update_cache: true
+        cache_valid_time: 3600
+        policy_rc_d: 101
+
+    - name: Configure the IPsec transport
+      ansible.builtin.blockinfile:
+        path: /etc/ipsec.conf
+        create: true
+        mode: '0644'
+        marker: "# {mark} ANSIBLE L2TP VPN"
+        block: |
+          conn l2tp-vps
+              keyexchange=ikev1
+              type=transport
+              authby=psk
+              left=%defaultroute
+              leftid={{ l2tp_gateway }}
+              leftprotoport=17/1701
+              right=%any
+              rightprotoport=17/%any
+              forceencaps=yes
+              reqid={{ l2tp_reqid }}
+              ike=aes256-sha256-modp2048,aes256-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024!
+              esp=aes256-sha256,aes256-sha1,aes128-sha1!
+              rekey=no
+              dpdaction=clear
+              dpddelay=30s
+              dpdtimeout=120s
+              auto=add
+      notify: Restart strongSwan
+
+    - name: Store the IPsec shared secret
+      ansible.builtin.blockinfile:
+        path: /etc/ipsec.secrets
+        create: true
+        mode: '0600'
+        marker: "# {mark} ANSIBLE L2TP VPN"
+        block: |
+          {{ l2tp_gateway }} %any : PSK "{{ l2tp_psk }}"
+      no_log: true
+      diff: false
+      notify: Restart strongSwan
+
+    - name: Configure xl2tpd
+      ansible.builtin.copy:
+        dest: /etc/xl2tpd/xl2tpd.conf
+        mode: '0644'
+        content: |
+          [global]
+          port = 1701
+
+          [lns default]
+          local ip = 10.77.0.1
+          ip range = 10.77.0.10-10.77.0.250
+          require authentication = yes
+          pppoptfile = /etc/ppp/options.l2tp-vps
+          length bit = yes
+      notify: Restart xl2tpd
+
+    - name: Configure PPP authentication and DNS
+      ansible.builtin.copy:
+        dest: /etc/ppp/options.l2tp-vps
+        mode: '0644'
+        content: |
+          name l2tp-vps
+          auth
+          require-mschap-v2
+          nodefaultroute
+          mtu 1400
+          mru 1400
+          ms-dns 1.1.1.1
+          ms-dns 9.9.9.9
+          lcp-echo-interval 30
+          lcp-echo-failure 4
+      notify: Restart xl2tpd
+
+    - name: Store the PPP account credentials
+      ansible.builtin.blockinfile:
+        path: /etc/ppp/chap-secrets
+        create: true
+        mode: '0600'
+        marker: "# {mark} ANSIBLE L2TP VPN"
+        block: |
+          "{{ l2tp_account }}" l2tp-vps "{{ l2tp_password }}" *
+      no_log: true
+      diff: false
+
+    - name: Persist IPv4 forwarding
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-l2tp-vps.conf
+        content: "net.ipv4.ip_forward = 1\n"
+        mode: '0644'
+
+    - name: Read current IPv4 forwarding state
+      ansible.builtin.command: sysctl -n net.ipv4.ip_forward
+      register: l2tp_ipv4_forwarding
+      changed_when: false
+      check_mode: false
+
+    - name: Enable IPv4 forwarding
+      ansible.builtin.command: sysctl -w net.ipv4.ip_forward=1
+      when: l2tp_ipv4_forwarding.stdout != '1'
+
+    - name: Install L2TP packet filtering and NAT rules
+      ansible.builtin.copy:
+        dest: /etc/xl2tpd/l2tp-vps.nft
+        mode: '0644'
+        validate: /usr/sbin/nft -c -f %s
+        content: |
+          table inet l2tp_vps
+          flush table inet l2tp_vps
+          table inet l2tp_vps {
+            chain input {
+              type filter hook input priority -10; policy accept;
+              udp dport 1701 ipsec in reqid {{ l2tp_reqid }} accept
+              udp dport 1701 drop
+            }
+            chain postrouting {
+              type nat hook postrouting priority srcnat; policy accept;
+              ip saddr {{ l2tp_subnet }} oifname "{{ ansible_facts.default_ipv4.interface }}" masquerade
+            }
+          }
+      notify: Restart xl2tpd
+
+    - name: Create the xl2tpd systemd override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/xl2tpd.service.d
+        state: directory
+        mode: '0755'
+
+    - name: Load the firewall rules before xl2tpd starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/xl2tpd.service.d/l2tp-vps.conf
+        mode: '0644'
+        content: |
+          [Unit]
+          After=nftables.service ufw.service
+
+          [Service]
+          ExecStartPre=/usr/sbin/nft -f /etc/xl2tpd/l2tp-vps.nft
+      notify: Restart xl2tpd
+
+    - name: Check whether UFW is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: l2tp_ufw
+
+    - name: Check whether UFW is active
+      ansible.builtin.command: /usr/sbin/ufw status
+      environment:
+        LC_ALL: C
+      register: l2tp_ufw_status
+      changed_when: false
+      check_mode: false
+      when: l2tp_ufw.stat.exists
+
+    - name: Allow L2TP/IPsec through active UFW
+      when: "'Status: active' in (l2tp_ufw_status.stdout_lines | default([]))"
+      environment:
+        LC_ALL: C
+      block:
+        - name: Allow IKE, NAT-T and L2TP protected by the nftables input rule
+          ansible.builtin.command:
+            argv: [/usr/sbin/ufw, allow, "{{ item }}/udp"]
+          loop: [500, 4500, 1701]
+          register: l2tp_ufw_port
+          changed_when: "'Rule added' in l2tp_ufw_port.stdout"
+
+        - name: Allow routed traffic from the VPN subnet
+          ansible.builtin.command:
+            argv: [/usr/sbin/ufw, route, allow, out, on, "{{ ansible_facts.default_ipv4.interface }}", from, "{{ l2tp_subnet }}"]
+          register: l2tp_ufw_route
+          changed_when: "'Rule added' in l2tp_ufw_route.stdout"
+
+    - name: Apply VPN configuration changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start both VPN services
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - strongswan-starter.service
+        - xl2tpd.service
+
+    - name: Show client settings
+      ansible.builtin.debug:
+        msg:
+          type: L2TP over IPsec
+          server: "{{ l2tp_gateway }}"
+          username: "{{ l2tp_account }}"
+
+  handlers:
+    - name: Restart xl2tpd
+      ansible.builtin.systemd_service:
+        name: xl2tpd.service
+        daemon_reload: true
+        state: restarted
+
+    - name: Restart strongSwan
+      ansible.builtin.systemd_service:
+        name: strongswan-starter.service
+        state: restarted
