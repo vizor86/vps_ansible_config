@@ -5,6 +5,7 @@
   vars:
     openvpn_client: client
     openvpn_port: 1194
+    openvpn_transport: udp
     openvpn_endpoint: "{{ ansible_host | default(inventory_hostname) }}"
     openvpn_server_dir: /etc/openvpn/server
     openvpn_pki: "{{ openvpn_server_dir }}/pki"
@@ -24,6 +25,7 @@
           - openvpn_client != 'vps-vpn-server'
           - openvpn_port | string is match('^[0-9]+$')
           - openvpn_port | int >= 1 and openvpn_port | int <= 65535
+          - openvpn_transport in ['udp', 'tcp']
           - openvpn_endpoint is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
 
     - name: Install OpenVPN packages
@@ -131,7 +133,7 @@
         mode: '0644'
         content: |
           port {{ openvpn_port }}
-          proto udp4
+          proto {{ 'tcp4-server' if openvpn_transport == 'tcp' else 'udp4' }}
           dev tun
           topology subnet
           server {{ openvpn_pool }} 255.255.255.0
@@ -169,9 +171,9 @@
       environment:
         LC_ALL: C
       block:
-        - name: Allow the OpenVPN UDP port
+        - name: Allow the OpenVPN listening port
           ansible.builtin.command:
-            argv: [/usr/sbin/ufw, allow, "{{ openvpn_port }}/udp"]
+            argv: [/usr/sbin/ufw, allow, "{{ openvpn_port }}/{{ openvpn_transport }}"]
           register: openvpn_ufw_port
           changed_when: "'Rule added' in openvpn_ufw_port.stdout"
 

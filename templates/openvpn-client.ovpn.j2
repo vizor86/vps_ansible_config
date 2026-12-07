@@ -1,6 +1,6 @@
 client
 dev tun
-proto udp4
+proto {{ 'tcp4-client' if openvpn_transport == 'tcp' else 'udp4' }}
 remote {{ openvpn_endpoint }} {{ openvpn_port }}
 nobind
 persist-key
