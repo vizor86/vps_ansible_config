@@ -18,6 +18,7 @@
     openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
     openvpn_unit: openvpn-server@vps-vpn.service
     openvpn_local_binary: openvpn
+    openvpn_local_path_prefix: /opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin
   pre_tasks:
     - name: Verify controller privileges before deployment
       delegate_to: localhost
@@ -40,6 +41,31 @@
             msg: >-
               The OpenVPN connection test requires root on the Ansible controller.
               Enter your local password at the Local sudo password prompt.
+
+    - name: Ensure OpenVPN CLI is available on the controller
+      delegate_to: localhost
+      run_once: true
+      become: false
+      when: not ansible_check_mode
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          export PATH="$OPENVPN_PATH_PREFIX:$PATH"
+          if ! command -v "$OPENVPN_BINARY" >/dev/null 2>&1; then
+            if [ "$OPENVPN_BINARY" != openvpn ] || [ "$(uname -s)" != Darwin ] ||
+               ! command -v brew >/dev/null 2>&1; then
+              echo "Install the OpenVPN CLI locally or set openvpn_local_binary to its executable path." >&2
+              exit 1
+            fi
+            brew install openvpn
+            echo 'OpenVPN CLI installed by this playbook'
+          fi
+          "$OPENVPN_BINARY" --version
+      environment:
+        OPENVPN_BINARY: "{{ openvpn_local_binary }}"
+        OPENVPN_PATH_PREFIX: "{{ openvpn_local_path_prefix }}"
+      register: openvpn_local_client
+      changed_when: "'OpenVPN CLI installed by this playbook' in openvpn_local_client.stdout_lines"
 
   tasks:
     - name: Validate OpenVPN settings
@@ -276,7 +302,7 @@
           ansible.builtin.shell:
             cmd: |
               set -eu
-              export PATH="/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:$PATH"
+              export PATH="$OPENVPN_PATH_PREFIX:$PATH"
               if ! command -v "$OPENVPN_BINARY" >/dev/null 2>&1; then
                 echo "Install the OpenVPN CLI on the Ansible controller or set openvpn_local_binary" >&2
                 exit 1
@@ -311,6 +337,7 @@
               exit 1
           environment:
             OPENVPN_BINARY: "{{ openvpn_local_binary }}"
+            OPENVPN_PATH_PREFIX: "{{ openvpn_local_path_prefix }}"
             OPENVPN_PROFILE: "{{ openvpn_profile }}"
           changed_when: false
 
