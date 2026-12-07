@@ -12,6 +12,7 @@
     openvpn_output_dir: "{{ playbook_dir }}/openvpn-profiles"
     openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
     openvpn_unit: openvpn-server@vps-vpn.service
+    openvpn_local_binary: openvpn
   tasks:
     - name: Validate OpenVPN settings
       ansible.builtin.assert:
@@ -198,6 +199,12 @@
         enabled: true
         state: started
 
+    - name: Verify the remote OpenVPN service is active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ openvpn_unit }}"]
+      changed_when: false
+      when: not ansible_check_mode
+
     - name: Read client credentials
       ansible.builtin.slurp:
         src: "{{ openvpn_pki }}/{{ item }}"
@@ -231,6 +238,50 @@
         - name: Show the local profile path
           ansible.builtin.debug:
             msg: "{{ openvpn_profile }}"
+
+        - name: Verify a local OpenVPN connection using the exported profile
+          become: true
+          throttle: 1
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              export PATH="/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:$PATH"
+              if ! command -v "$OPENVPN_BINARY" >/dev/null 2>&1; then
+                echo "Install the OpenVPN CLI on the Ansible controller or set openvpn_local_binary" >&2
+                exit 1
+              fi
+              log=$(mktemp "${TMPDIR:-/tmp}/openvpn-check.XXXXXX")
+              pid=
+              cleanup() {
+                if [ -n "$pid" ]; then
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                fi
+                rm -f "$log"
+              }
+              trap cleanup EXIT
+              trap 'exit 1' HUP INT TERM
+
+              "$OPENVPN_BINARY" --config "$OPENVPN_PROFILE" \
+                --route-nopull --route-noexec --connect-retry-max 1 --verb 3 \
+                >"$log" 2>&1 &
+              pid=$!
+              remaining=45
+              while [ "$remaining" -gt 0 ] && kill -0 "$pid" 2>/dev/null; do
+                if grep -Fq 'Initialization Sequence Completed' "$log"; then
+                  echo "OpenVPN tunnel established"
+                  exit 0
+                fi
+                sleep 1
+                remaining=$((remaining - 1))
+              done
+              cat "$log" >&2
+              echo "OpenVPN failed to establish a tunnel (timeout: 45 seconds)" >&2
+              exit 1
+          environment:
+            OPENVPN_BINARY: "{{ openvpn_local_binary }}"
+            OPENVPN_PROFILE: "{{ openvpn_profile }}"
+          changed_when: false
 
   handlers:
     - name: Restart OpenVPN
