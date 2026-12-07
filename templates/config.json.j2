@@ -42,11 +42,11 @@
   "outbounds": [
     {
       "protocol": "freedom"
-    }{% if xray_block_ru | default(false) | bool %},
+    },
     {
       "protocol": "blackhole",
-      "tag": "block-ru"
-    }{% endif %}
+      "tag": "blocked"
+    }
   ],
   "stats": {},
   "policy": {
@@ -69,18 +69,24 @@
         "type": "field",
         "inboundTag": ["api"],
         "outboundTag": "api"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["vless"],
+        "domain": ["domain:dev.local"],
+        "outboundTag": "blocked"
       }{% if xray_block_ru | default(false) | bool %},
       {
         "type": "field",
         "inboundTag": ["vless"],
         "domain": {{ (['domain:ru', 'domain:su', 'domain:xn--p1ai'] + (xray_block_ru_domains | default([]) | map('regex_replace', '^', 'domain:') | list)) | to_json }},
-        "outboundTag": "block-ru"
+        "outboundTag": "blocked"
       },
       {
         "type": "field",
         "inboundTag": ["vless"],
         "ip": ["geoip:ru"],
-        "outboundTag": "block-ru"
+        "outboundTag": "blocked"
       }{% endif %}
     ]
   }
