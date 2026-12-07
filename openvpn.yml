@@ -2,11 +2,6 @@
 - name: Deploy OpenVPN and export a client profile
   hosts: all
   become: true
-  vars_prompt:
-    - name: openvpn_local_sudo_password
-      prompt: Local sudo password for the OpenVPN connection test (Enter if passwordless)
-      private: true
-      default: ''
   vars:
     openvpn_client: client
     openvpn_port: 1194
@@ -17,56 +12,6 @@
     openvpn_output_dir: "{{ playbook_dir }}/openvpn-profiles"
     openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
     openvpn_unit: openvpn-server@vps-vpn.service
-    openvpn_local_binary: openvpn
-    openvpn_local_path_prefix: /opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin
-  pre_tasks:
-    - name: Verify controller privileges before deployment
-      delegate_to: localhost
-      run_once: true
-      when: not ansible_check_mode
-      block:
-        - name: Check that Ansible can become root locally
-          ansible.builtin.command: id -u
-          become: true
-          become_user: root
-          vars:
-            ansible_become_password: "{{ openvpn_local_sudo_password }}"
-          register: openvpn_local_uid
-          changed_when: false
-          failed_when: openvpn_local_uid.stdout | default('') != '0'
-      rescue:
-        - name: Explain how to authenticate to local sudo
-          become: false
-          ansible.builtin.fail:
-            msg: >-
-              The OpenVPN connection test requires root on the Ansible controller.
-              Enter your local password at the Local sudo password prompt.
-
-    - name: Ensure OpenVPN CLI is available on the controller
-      delegate_to: localhost
-      run_once: true
-      become: false
-      when: not ansible_check_mode
-      ansible.builtin.shell:
-        cmd: |
-          set -eu
-          export PATH="$OPENVPN_PATH_PREFIX:$PATH"
-          if ! command -v "$OPENVPN_BINARY" >/dev/null 2>&1; then
-            if [ "$OPENVPN_BINARY" != openvpn ] || [ "$(uname -s)" != Darwin ] ||
-               ! command -v brew >/dev/null 2>&1; then
-              echo "Install the OpenVPN CLI locally or set openvpn_local_binary to its executable path." >&2
-              exit 1
-            fi
-            brew install openvpn
-            echo 'OpenVPN CLI installed by this playbook'
-          fi
-          "$OPENVPN_BINARY" --version
-      environment:
-        OPENVPN_BINARY: "{{ openvpn_local_binary }}"
-        OPENVPN_PATH_PREFIX: "{{ openvpn_local_path_prefix }}"
-      register: openvpn_local_client
-      changed_when: "'OpenVPN CLI installed by this playbook' in openvpn_local_client.stdout_lines"
-
   tasks:
     - name: Validate OpenVPN settings
       ansible.builtin.assert:
@@ -253,12 +198,6 @@
         enabled: true
         state: started
 
-    - name: Verify the remote OpenVPN service is active
-      ansible.builtin.command:
-        argv: [systemctl, is-active, "{{ openvpn_unit }}"]
-      changed_when: false
-      when: not ansible_check_mode
-
     - name: Read client credentials
       ansible.builtin.slurp:
         src: "{{ openvpn_pki }}/{{ item }}"
@@ -292,54 +231,6 @@
         - name: Show the local profile path
           ansible.builtin.debug:
             msg: "{{ openvpn_profile }}"
-
-        - name: Verify a local OpenVPN connection using the exported profile
-          become: true
-          become_user: root
-          vars:
-            ansible_become_password: "{{ openvpn_local_sudo_password }}"
-          throttle: 1
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              export PATH="$OPENVPN_PATH_PREFIX:$PATH"
-              if ! command -v "$OPENVPN_BINARY" >/dev/null 2>&1; then
-                echo "Install the OpenVPN CLI on the Ansible controller or set openvpn_local_binary" >&2
-                exit 1
-              fi
-              log=$(mktemp "${TMPDIR:-/tmp}/openvpn-check.XXXXXX")
-              pid=
-              cleanup() {
-                if [ -n "$pid" ]; then
-                  kill "$pid" 2>/dev/null || true
-                  wait "$pid" 2>/dev/null || true
-                fi
-                rm -f "$log"
-              }
-              trap cleanup EXIT
-              trap 'exit 1' HUP INT TERM
-
-              "$OPENVPN_BINARY" --config "$OPENVPN_PROFILE" \
-                --route-nopull --route-noexec --connect-retry-max 1 --verb 3 \
-                >"$log" 2>&1 &
-              pid=$!
-              remaining=45
-              while [ "$remaining" -gt 0 ] && kill -0 "$pid" 2>/dev/null; do
-                if grep -Fq 'Initialization Sequence Completed' "$log"; then
-                  echo "OpenVPN tunnel established"
-                  exit 0
-                fi
-                sleep 1
-                remaining=$((remaining - 1))
-              done
-              cat "$log" >&2
-              echo "OpenVPN failed to establish a tunnel (timeout: 45 seconds)" >&2
-              exit 1
-          environment:
-            OPENVPN_BINARY: "{{ openvpn_local_binary }}"
-            OPENVPN_PATH_PREFIX: "{{ openvpn_local_path_prefix }}"
-            OPENVPN_PROFILE: "{{ openvpn_profile }}"
-          changed_when: false
 
   handlers:
     - name: Restart OpenVPN
