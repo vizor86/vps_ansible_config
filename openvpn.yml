@@ -1,0 +1,240 @@
+---
+- name: Deploy OpenVPN and export a client profile
+  hosts: all
+  become: true
+  vars:
+    openvpn_client: client
+    openvpn_port: 1194
+    openvpn_endpoint: "{{ ansible_host | default(inventory_hostname) }}"
+    openvpn_server_dir: /etc/openvpn/server
+    openvpn_pki: "{{ openvpn_server_dir }}/pki"
+    openvpn_pool: 10.8.0.0
+    openvpn_output_dir: "{{ playbook_dir }}/openvpn-profiles"
+    openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
+    openvpn_unit: openvpn-server@vps-vpn.service
+  tasks:
+    - name: Validate OpenVPN settings
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == 'Debian'
+          - ansible_facts.service_mgr == 'systemd'
+          - ansible_facts.default_ipv4.interface is defined
+          - inventory_hostname is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - openvpn_client is match('^[A-Za-z0-9][A-Za-z0-9_-]*$')
+          - openvpn_client != 'vps-vpn-server'
+          - openvpn_port | string is match('^[0-9]+$')
+          - openvpn_port | int >= 1 and openvpn_port | int <= 65535
+          - openvpn_endpoint is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+
+    - name: Install OpenVPN packages
+      ansible.builtin.apt:
+        name:
+          - openvpn
+          - easy-rsa
+          - nftables
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the private PKI workspace
+      ansible.builtin.file:
+        path: "{{ openvpn_pki }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Generate the CA, certificates and private keys
+      environment:
+        EASYRSA_BATCH: '1'
+        EASYRSA_PKI: "{{ openvpn_pki }}/easy-rsa"
+      block:
+        - name: Initialize the CA workspace
+          ansible.builtin.command:
+            argv: [/usr/share/easy-rsa/easyrsa, init-pki]
+            creates: "{{ openvpn_pki }}/easy-rsa/private"
+
+        - name: Build the CA
+          ansible.builtin.command:
+            argv: [/usr/share/easy-rsa/easyrsa, --req-cn=VPS-OpenVPN-CA, build-ca, nopass]
+            creates: "{{ openvpn_pki }}/easy-rsa/ca.crt"
+
+        - name: Generate certificate requests
+          ansible.builtin.command:
+            argv: [/usr/share/easy-rsa/easyrsa, gen-req, "{{ item }}", nopass]
+            creates: "{{ openvpn_pki }}/easy-rsa/reqs/{{ item }}.req"
+          loop:
+            - vps-vpn-server
+            - "{{ openvpn_client }}"
+
+        - name: Sign certificate requests
+          ansible.builtin.command:
+            argv: [/usr/share/easy-rsa/easyrsa, sign-req, "{{ item.type }}", "{{ item.name }}"]
+            creates: "{{ openvpn_pki }}/easy-rsa/issued/{{ item.name }}.crt"
+          loop:
+            - {type: server, name: vps-vpn-server}
+            - {type: client, name: "{{ openvpn_client }}"}
+
+        - name: Generate the TLS control channel key
+          ansible.builtin.command:
+            argv: [openvpn, --genkey, secret, "{{ openvpn_pki }}/tls-crypt.key"]
+            creates: "{{ openvpn_pki }}/tls-crypt.key"
+
+    - name: Persist IPv4 forwarding
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/90-openvpn-vps.conf
+        content: "net.ipv4.ip_forward = 1\n"
+        mode: '0644'
+
+    - name: Read current IPv4 forwarding state
+      ansible.builtin.command: sysctl -n net.ipv4.ip_forward
+      register: openvpn_ipv4_forwarding
+      changed_when: false
+      check_mode: false
+
+    - name: Enable IPv4 forwarding
+      ansible.builtin.command: sysctl -w net.ipv4.ip_forward=1
+      when: openvpn_ipv4_forwarding.stdout != '1'
+
+    - name: Install OpenVPN NAT rules
+      ansible.builtin.copy:
+        dest: "{{ openvpn_server_dir }}/vps-vpn.nft"
+        mode: '0644'
+        content: |
+          table ip openvpn_vps
+          flush table ip openvpn_vps
+          table ip openvpn_vps {
+            chain postrouting {
+              type nat hook postrouting priority srcnat; policy accept;
+              ip saddr {{ openvpn_pool }}/24 oifname "{{ ansible_facts.default_ipv4.interface }}" masquerade
+            }
+          }
+      notify: Restart OpenVPN
+
+    - name: Load NAT rules whenever the OpenVPN instance starts
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ openvpn_unit }}.d"
+        state: directory
+        mode: '0755'
+
+    - name: Install the NAT startup configuration
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ openvpn_unit }}.d/nat.conf"
+        mode: '0644'
+        content: |
+          [Service]
+          ExecStartPre=+/usr/sbin/nft -f {{ openvpn_server_dir }}/vps-vpn.nft
+      notify: Restart OpenVPN
+
+    - name: Install the OpenVPN server configuration
+      ansible.builtin.copy:
+        dest: "{{ openvpn_server_dir }}/vps-vpn.conf"
+        mode: '0644'
+        content: |
+          port {{ openvpn_port }}
+          proto udp4
+          dev tun
+          topology subnet
+          server {{ openvpn_pool }} 255.255.255.0
+          push "redirect-gateway def1"
+          push "dhcp-option DNS 1.1.1.1"
+          push "dhcp-option DNS 9.9.9.9"
+          ca {{ openvpn_pki }}/easy-rsa/ca.crt
+          cert {{ openvpn_pki }}/easy-rsa/issued/vps-vpn-server.crt
+          key {{ openvpn_pki }}/easy-rsa/private/vps-vpn-server.key
+          tls-crypt {{ openvpn_pki }}/tls-crypt.key
+          dh none
+          remote-cert-tls client
+          keepalive 10 120
+          persist-key
+          persist-tun
+          verb 3
+      notify: Restart OpenVPN
+
+    - name: Check whether UFW is installed
+      ansible.builtin.stat:
+        path: /usr/sbin/ufw
+      register: openvpn_ufw
+
+    - name: Check whether UFW is enabled
+      ansible.builtin.command: /usr/sbin/ufw status
+      environment:
+        LC_ALL: C
+      register: openvpn_ufw_status
+      changed_when: false
+      check_mode: false
+      when: openvpn_ufw.stat.exists
+
+    - name: Allow OpenVPN through active UFW
+      when: "'Status: active' in (openvpn_ufw_status.stdout_lines | default([]))"
+      environment:
+        LC_ALL: C
+      block:
+        - name: Allow the OpenVPN UDP port
+          ansible.builtin.command:
+            argv: [/usr/sbin/ufw, allow, "{{ openvpn_port }}/udp"]
+          register: openvpn_ufw_port
+          changed_when: "'Rule added' in openvpn_ufw_port.stdout"
+
+        - name: Allow routed traffic from the VPN subnet
+          ansible.builtin.command:
+            argv:
+              - /usr/sbin/ufw
+              - route
+              - allow
+              - out
+              - on
+              - "{{ ansible_facts.default_ipv4.interface }}"
+              - from
+              - "{{ openvpn_pool }}/24"
+          register: openvpn_ufw_route
+          changed_when: "'Rule added' in openvpn_ufw_route.stdout"
+
+    - name: Apply OpenVPN configuration changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start OpenVPN
+      ansible.builtin.systemd_service:
+        name: "{{ openvpn_unit }}"
+        enabled: true
+        state: started
+
+    - name: Read client credentials
+      ansible.builtin.slurp:
+        src: "{{ openvpn_pki }}/{{ item }}"
+      loop:
+        - easy-rsa/ca.crt
+        - "easy-rsa/issued/{{ openvpn_client }}.crt"
+        - "easy-rsa/private/{{ openvpn_client }}.key"
+        - tls-crypt.key
+      register: openvpn_credentials
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Export the client profile on the Ansible controller
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+      block:
+        - name: Create the local profile directory
+          ansible.builtin.file:
+            path: "{{ openvpn_output_dir }}"
+            state: directory
+            mode: '0700'
+
+        - name: Write the self-contained OpenVPN profile
+          ansible.builtin.template:
+            src: openvpn-client.ovpn.j2
+            dest: "{{ openvpn_profile }}"
+            mode: '0600'
+          no_log: true
+
+        - name: Show the local profile path
+          ansible.builtin.debug:
+            msg: "{{ openvpn_profile }}"
+
+  handlers:
+    - name: Restart OpenVPN
+      ansible.builtin.systemd_service:
+        name: "{{ openvpn_unit }}"
+        daemon_reload: true
+        state: restarted
