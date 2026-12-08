@@ -10,8 +10,8 @@
     openvpn_server_dir: /etc/openvpn/server
     openvpn_pki: "{{ openvpn_server_dir }}/pki"
     openvpn_pool: 10.8.0.0
-    openvpn_output_dir: "{{ playbook_dir }}/openvpn-profiles"
-    openvpn_profile: "{{ openvpn_output_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
+    openvpn_profile_dir: "{{ openvpn_output_dir | default(lookup('ansible.builtin.env', 'HOME') ~ '/.config/vps-ansible/openvpn-profiles') }}"
+    openvpn_profile: "{{ openvpn_profile_dir }}/{{ inventory_hostname }}-{{ openvpn_client }}.ovpn"
     openvpn_unit: openvpn-server@vps-vpn.service
   tasks:
     - name: Validate OpenVPN settings
@@ -219,7 +219,7 @@
       block:
         - name: Create the local profile directory
           ansible.builtin.file:
-            path: "{{ openvpn_output_dir }}"
+            path: "{{ openvpn_profile_dir }}"
             state: directory
             mode: '0700'
 

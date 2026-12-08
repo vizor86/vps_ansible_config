@@ -29,19 +29,20 @@ ansible-playbook -i inventories/local.yml xray-config.yml --ask-become-pass
 
 Клиентская ссылка содержит UUID. Передавайте её только получателю и храните рабочий inventory локально. В Git включён только `inventories/example.yml` с демонстрационными значениями.
 
-s## Развёртывание OpenVPN
+## Развёртывание OpenVPN
 
 Для отдельного развёртывания OpenVPN на VPS с Debian или Ubuntu запустите из корня репозитория:
 
 ```sh
-ansible-playbook -i inventories/4vps-nl.yml openvpn.yml
+ansible-playbook -i ~/.config/vps-ansible/4vps-nl.yml openvpn.yml \
+  -e openvpn_output_dir="$HOME/.config/vps-ansible/openvpn-profiles"
 ```
 
 Для другого VPS передайте свой инвентарь с адресом `ansible_host` и пользователем SSH `ansible_user`. Для входа по паролю SSH добавьте `-k`. Если sudo на VPS запрашивает пароль, добавьте `--ask-become-pass`.
 
 Плейбук устанавливает OpenVPN, включает IPv4-маршрутизацию и настраивает NAT. Если UFW активен, плейбук разрешает входящий трафик на порт OpenVPN и пересылку трафика из VPN-подсети. Если у провайдера есть отдельный файрвол, откройте в нём `1194/udp`. Чтобы сменить порт, передайте, например, `-e openvpn_port=1195`.
 
-После запуска Ansible выведет путь к профилю на управляющей машине. Для инвентаря `4vps-nl.yml` это `openvpn-profiles/xray-client.ovpn`. Импортируйте файл в OpenVPN-клиент. Профиль содержит закрытый ключ и исключён из Git. Чтобы создать отдельный профиль для другого устройства, повторите запуск с `-e openvpn_client=laptop`.
+После запуска Ansible выведет путь к профилю на управляющей машине. Для команды выше это `~/.config/vps-ansible/openvpn-profiles/xray-client.ovpn`. Импортируйте файл в OpenVPN-клиент. Профиль содержит закрытый ключ и исключён из Git. Чтобы создать отдельный профиль для другого устройства, повторите запуск с `-e openvpn_client=laptop`.
 
 Для проверки подключения поверх TCP добавьте `-e openvpn_transport=tcp -e openvpn_port=1194`. Это переключит существующую службу OpenVPN на `1194/tcp`. Если у провайдера есть файрвол, разрешите этот порт и заново импортируйте обновлённый профиль. Запуск без параметров транспорта вернёт OpenVPN на `1194/udp`.
 
@@ -51,17 +52,19 @@ ansible-playbook -i inventories/4vps-nl.yml openvpn.yml
 
 ```sh
 ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client.yml \
-  -e openvpn_expected_egress=185.252.151.21
+  -e ansible_port=2234 \
+  -e openvpn_client_profile="$HOME/.config/vps-ansible/openvpn-profiles/xray-client.ovpn" \
+  -e openvpn_expected_egress=VPS_PUBLIC_IP
 ```
 
-Для входа по паролю добавьте `-k`. Если sudo на клиенте требует пароль, добавьте `-K`. По умолчанию плейбук использует локальный файл `openvpn-profiles/xray-client.ovpn`. Другой файл можно указать через `-e openvpn_client_profile=/путь/к/профилю.ovpn`. Отключите другие устройства, использующие тот же профиль, на время теста.
+Для входа по паролю добавьте `-k`. Если sudo на клиенте требует пароль, добавьте `-K`. Замените `VPS_PUBLIC_IP` фактическим публичным адресом VPN-сервера. Отключите другие устройства, использующие тот же профиль, на время теста.
 
 На Ubuntu создаётся служба `openvpn-client@vps-test.service`. Через туннель идут VPN-подсеть и диагностический адрес `1.1.1.1`. Маршрут по умолчанию сохраняется. Плейбук проверяет маршрут через TUN, ICMP до шлюза `10.8.0.1`, DNS и пять HTTPS-запросов примерно за 40 секунд. Он сверяет внешний IP с `openvpn_expected_egress`, если параметр задан, и выводит журнал клиента при сбое. Чтобы отключить тестовый туннель после диагностики, выполните на клиенте `sudo systemctl disable --now openvpn-client@vps-test.service`.
 
 ## Развёртывание L2TP/IPsec
 
 ```sh
-ansible-playbook -i inventories/4vps-nl.yml l2tp-ipsec.yml -k
+ansible-playbook -i ~/.config/vps-ansible/4vps-nl.yml l2tp-ipsec.yml -k
 ```
 
 Флаг `-k` запрашивает пароль SSH. Затем плейбук отдельно запросит общий ключ IPsec (PSK) и пароль VPN-пользователя. Оба вводятся скрыто, с подтверждением. Используйте разные значения. Допустимы латинские буквы, цифры и символы `_+=.@/-`. Длина PSK — 24–128 символов, пароля — 12–128. При повторном запуске вводите те же значения, если не хотите менять учётные данные.
