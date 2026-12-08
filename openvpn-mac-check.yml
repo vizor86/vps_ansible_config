@@ -1,0 +1,112 @@
+---
+- name: Verify the OpenVPN profile on this Mac
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    openvpn_mac_binary: /opt/homebrew/sbin/openvpn
+    openvpn_mac_profile: "{{ openvpn_client_profile | default(lookup('ansible.builtin.env', 'HOME') ~ '/.config/vps-ansible/openvpn-profiles/xray-client.ovpn') }}"
+    openvpn_mac_gateway: "{{ openvpn_gateway | default('10.8.0.1') }}"
+    openvpn_probe_ip: 1.1.1.1
+
+  tasks:
+    - name: Confirm that the CLI and profile are available on macOS
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          [ "$(uname -s)" = Darwin ] || { echo "This playbook requires macOS." >&2; exit 1; }
+          [ -x "$OPENVPN_BINARY" ] || { echo "Install the OpenVPN CLI or set openvpn_mac_binary." >&2; exit 1; }
+          [ -r "$OPENVPN_PROFILE" ] || { echo "VPN profile is unreadable: $OPENVPN_PROFILE" >&2; exit 1; }
+      environment:
+        OPENVPN_BINARY: "{{ openvpn_mac_binary }}"
+        OPENVPN_PROFILE: "{{ openvpn_mac_profile }}"
+      changed_when: false
+
+    - name: Open a temporary tunnel and verify traffic
+      become: true
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          vpn_log=$(mktemp "${TMPDIR:-/tmp}/openvpn-mac-check.XXXXXX")
+          vpn_pid=
+          cleanup() {
+            if [ -n "$vpn_pid" ]; then
+              kill "$vpn_pid" 2>/dev/null || true
+              wait "$vpn_pid" 2>/dev/null || true
+            fi
+            rm -f "$vpn_log"
+          }
+          fail() {
+            printf '%s\n' "$1" >&2
+            tail -n 35 "$vpn_log" >&2
+            exit 1
+          }
+          route_interface() {
+            /sbin/route -n get "$1" 2>/dev/null | awk '$1 == "interface:" { print $2 }'
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+
+          "$OPENVPN_BINARY" --config "$OPENVPN_PROFILE" --route-nopull \
+            --route "$OPENVPN_PROBE" 255.255.255.255 "$OPENVPN_GATEWAY" \
+            >"$vpn_log" 2>&1 &
+          vpn_pid=$!
+
+          remaining=45
+          until grep -Fq 'Initialization Sequence Completed' "$vpn_log"; do
+            if ! kill -0 "$vpn_pid" 2>/dev/null || [ "$remaining" -eq 0 ]; then
+              fail 'OpenVPN did not establish the tunnel within 45 seconds.'
+            fi
+            sleep 1
+            remaining=$((remaining - 1))
+          done
+
+          tunnel=$(route_interface "$OPENVPN_GATEWAY")
+          case "$tunnel" in
+            utun[0-9]*) ;;
+            *) fail "No macOS tunnel route to $OPENVPN_GATEWAY." ;;
+          esac
+          printf 'VPN interface: %s\n' "$tunnel"
+          if /sbin/ping -n -c 3 -W 2000 "$OPENVPN_GATEWAY"; then
+            echo 'VPN gateway ICMP: reachable'
+          else
+            echo 'VPN gateway ICMP: no replies'
+          fi
+
+          for sample in 1 2 3 4 5; do
+            [ "$(route_interface "$OPENVPN_PROBE")" = "$tunnel" ] ||
+              fail "The test address is no longer routed through $tunnel."
+            response=$(/usr/bin/curl --disable --noproxy '*' --interface "$tunnel" \
+              --fail --silent --show-error --connect-timeout 5 --max-time 8 \
+              "https://$OPENVPN_PROBE/cdn-cgi/trace") || fail "HTTPS sample $sample failed."
+            egress=$(printf '%s\n' "$response" | awk -F= '$1 == "ip" { print $2 }')
+            [ -n "$egress" ] || fail "HTTPS sample $sample did not report an egress IP."
+            if [ -n "$OPENVPN_EXPECTED_EGRESS" ] && [ "$egress" != "$OPENVPN_EXPECTED_EGRESS" ]; then
+              fail "HTTPS sample $sample exited from $egress, expected $OPENVPN_EXPECTED_EGRESS."
+            fi
+            printf 'HTTPS sample %s/5: egress %s\n' "$sample" "$egress"
+            [ "$sample" -eq 5 ] || sleep 10
+          done
+
+          [ "$(route_interface "$OPENVPN_PROBE")" = "$tunnel" ] ||
+            fail "The DNS test address is no longer routed through $tunnel."
+          tunnel_ip=$(/sbin/ifconfig "$tunnel" | awk '$1 == "inet" { print $2; exit }')
+          [ -n "$tunnel_ip" ] || fail "No IPv4 address on $tunnel."
+          answer=$(/usr/bin/dig -4 -b "$tunnel_ip" "@$OPENVPN_PROBE" example.com A \
+            +time=3 +tries=1 +short) || fail 'DNS query through the VPN failed.'
+          printf '%s\n' "$answer" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' ||
+            fail 'DNS did not return an IPv4 answer through the VPN.'
+          echo 'DNS through VPN: answered'
+      environment:
+        OPENVPN_BINARY: "{{ openvpn_mac_binary }}"
+        OPENVPN_PROFILE: "{{ openvpn_mac_profile }}"
+        OPENVPN_GATEWAY: "{{ openvpn_mac_gateway }}"
+        OPENVPN_PROBE: "{{ openvpn_probe_ip }}"
+        OPENVPN_EXPECTED_EGRESS: "{{ openvpn_expected_egress | default('') }}"
+      register: openvpn_mac_result
+      changed_when: false
+
+    - name: Show the macOS tunnel test results
+      ansible.builtin.debug:
+        var: openvpn_mac_result.stdout_lines
+      when: not ansible_check_mode

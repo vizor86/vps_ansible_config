@@ -1,0 +1,67 @@
+---
+- name: Set up the OpenVPN client on this Mac
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    openvpn_mac_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/vps-ansible"
+    openvpn_mac_source: "{{ openvpn_client_profile | default(openvpn_mac_dir ~ '/openvpn-profiles/xray-client.ovpn') }}"
+    openvpn_mac_binary: /opt/homebrew/sbin/openvpn
+
+  tasks:
+    - name: Confirm the host OS and locate Homebrew
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          [ "$(uname -s)" = Darwin ] || { echo "This playbook requires macOS." >&2; exit 1; }
+          if [ -x "$OPENVPN_BINARY" ]; then
+            exit 0
+          fi
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          command -v brew || { echo "Homebrew is required to install OpenVPN." >&2; exit 1; }
+      environment:
+        OPENVPN_BINARY: "{{ openvpn_mac_binary }}"
+      register: openvpn_mac_brew
+      changed_when: false
+      check_mode: false
+
+    - name: Check that the exported profile is available
+      ansible.builtin.stat:
+        path: "{{ openvpn_mac_source }}"
+        follow: true
+      register: openvpn_mac_source_stat
+
+    - name: Require a readable OpenVPN profile
+      ansible.builtin.assert:
+        that:
+          - openvpn_mac_source_stat.stat.isreg | default(false)
+          - openvpn_mac_source_stat.stat.readable | default(false)
+        fail_msg: "Cannot read {{ openvpn_mac_source }}. Set openvpn_client_profile to the exported .ovpn file."
+
+    - name: Install OpenVPN with Homebrew when missing
+      ansible.builtin.command:
+        argv: ["{{ openvpn_mac_brew.stdout }}", install, openvpn]
+      when: openvpn_mac_brew.stdout | length > 0
+
+    - name: Verify the OpenVPN executable
+      ansible.builtin.command:
+        argv: ["{{ openvpn_mac_binary }}", --version]
+      changed_when: false
+
+    - name: Create the private client directory
+      ansible.builtin.file:
+        path: "{{ openvpn_mac_dir }}/openvpn-client"
+        state: directory
+        mode: '0700'
+
+    - name: Install the client profile
+      ansible.builtin.copy:
+        src: "{{ openvpn_mac_source }}"
+        dest: "{{ openvpn_mac_dir }}/openvpn-client/client.ovpn"
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Show the installed profile path
+      ansible.builtin.debug:
+        msg: "{{ openvpn_mac_dir }}/openvpn-client/client.ovpn"

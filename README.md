@@ -59,7 +59,14 @@ ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client.yml \
 
 Для входа по паролю добавьте `-k`. Если sudo на клиенте требует пароль, добавьте `-K`. Замените `VPS_PUBLIC_IP` фактическим публичным адресом VPN-сервера. Отключите другие устройства, использующие тот же профиль, на время теста.
 
-На Ubuntu создаётся служба `openvpn-client@vps-test.service`. Через туннель идут VPN-подсеть и диагностический адрес `1.1.1.1`. Маршрут по умолчанию сохраняется. Плейбук проверяет маршрут через TUN, ICMP до шлюза `10.8.0.1`, DNS и пять HTTPS-запросов примерно за 40 секунд. Он сверяет внешний IP с `openvpn_expected_egress`, если параметр задан, и выводит журнал клиента при сбое. Чтобы отключить тестовый туннель после диагностики, выполните на клиенте `sudo systemctl disable --now openvpn-client@vps-test.service`.
+На Ubuntu создаётся служба `openvpn-client@vps-test.service`. Через туннель идут VPN-подсеть и диагностический адрес `1.1.1.1`. Маршрут по умолчанию сохраняется. Плейбук проверяет маршрут через TUN, ICMP до шлюза `10.8.0.1`, DNS и пять HTTPS-запросов примерно за 40 секунд. Он сверяет внешний IP с `openvpn_expected_egress`, если параметр задан, и выводит журнал клиента при сбое.
+
+Чтобы остановить клиент и отключить автозапуск, выполните:
+
+```sh
+ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client.yml \
+  -e ansible_port=2234 --tags openvpn_stop -k
+```
 
 Для повторной проверки уже запущенного клиента используйте отдельный плейбук. Он не переустанавливает пакеты и не перезапускает службу.
 
@@ -67,6 +74,41 @@ ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client.yml \
 ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client-check.yml \
   -e ansible_port=2234 -e openvpn_expected_egress=VPS_PUBLIC_IP -k
 ```
+
+## Настройка и проверка OpenVPN на Mac
+
+Локальный плейбук проверяет наличие OpenVPN CLI, при необходимости устанавливает его через Homebrew и сохраняет профиль с правами `0600`. Для установки через Homebrew запускайте Ansible от своего пользователя.
+
+```sh
+ansible-playbook -i 'localhost,' openvpn-mac-client.yml
+```
+
+Источник по умолчанию — `~/.config/vps-ansible/openvpn-profiles/xray-client.ovpn`. Если нужен другой файл, передайте `-e openvpn_client_profile=/путь/к/профилю.ovpn`. Повторите настройку после обновления исходного профиля, чтобы обновить его локальную копию.
+
+### Ручное подключение
+
+Отключите Shadowrocket и OpenVPN Connect. Если Ubuntu использует тот же сертификат, сначала остановите её клиент через `--tags openvpn_stop`.
+
+```sh
+sudo /opt/homebrew/sbin/openvpn \
+  --config "$HOME/.config/vps-ansible/openvpn-client/client.ovpn"
+```
+
+Введите пароль локального `sudo` и дождитесь сообщения `Initialization Sequence Completed`. Оставьте терминал открытым. Чтобы отключиться, нажмите `Ctrl+C` в этом терминале.
+
+### Проверка через Ansible
+
+Понадобится OpenVPN CLI из Homebrew. Перед тестом отключите OpenVPN Connect и Shadowrocket. Если Ubuntu-клиент подключён с тем же сертификатом, сначала остановите его или выпустите отдельный профиль для Mac.
+
+```sh
+ansible-playbook -i 'localhost,' openvpn-mac-check.yml -K \
+  -e openvpn_client_profile="$HOME/.config/vps-ansible/openvpn-client/client.ovpn" \
+  -e openvpn_expected_egress=VPS_PUBLIC_IP
+```
+
+Флаг `-K` запрашивает пароль локального sudo. По умолчанию используется `~/.config/vps-ansible/openvpn-profiles/xray-client.ovpn`. Параметр `openvpn_client_profile` задаёт путь к другому профилю, а `openvpn_mac_binary` — путь к OpenVPN CLI, если он установлен вне `/opt/homebrew/sbin`.
+
+Плейбук временно поднимает туннель, проверяет маршрут к VPN-шлюзу, ICMP, DNS и пять HTTPS-запросов примерно за 40 секунд. Через туннель идут VPN-подсеть и диагностический адрес. После теста клиент завершает работу и снимает свои маршруты.
 
 ## Развёртывание L2TP/IPsec
 

@@ -10,6 +10,15 @@
     openvpn_probe_ip: 1.1.1.1
 
   tasks:
+    - name: Stop the OpenVPN client and disable autostart
+      ansible.builtin.systemd_service:
+        name: "{{ openvpn_client_unit }}"
+        state: stopped
+        enabled: false
+      tags:
+        - never
+        - openvpn_stop
+
     - name: Validate the Ubuntu client
       ansible.builtin.assert:
         that:
