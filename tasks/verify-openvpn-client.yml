@@ -1,0 +1,102 @@
+---
+- name: Verify the running OpenVPN client
+  when: not ansible_check_mode
+  block:
+    - name: Check that the OpenVPN client service is active
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ openvpn_client_unit }}"]
+      changed_when: false
+
+    - name: Wait for the probe route to use the VPN interface
+      ansible.builtin.command:
+        argv: [ip, -4, route, get, "{{ openvpn_probe_ip }}"]
+      register: openvpn_probe_route
+      changed_when: false
+      until: >-
+        openvpn_probe_route.rc == 0 and
+        openvpn_probe_route.stdout is search(' dev ' ~ (openvpn_client_interface | regex_escape) ~ '( |$)') and
+        openvpn_probe_route.stdout is search(' src [0-9.]+')
+      retries: 20
+      delay: 3
+
+    - name: Check five samples of HTTPS through the VPN over about 40 seconds
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --disable
+          - --noproxy
+          - '*'
+          - --interface
+          - "{{ openvpn_client_interface }}"
+          - --fail
+          - --silent
+          - --show-error
+          - --connect-timeout
+          - '5'
+          - --max-time
+          - '8'
+          - "https://{{ openvpn_probe_ip }}/cdn-cgi/trace"
+      register: openvpn_https
+      changed_when: false
+      failed_when: false
+      loop: [1, 2, 3, 4, 5]
+      loop_control:
+        pause: 10
+
+    - name: Check ICMP to the VPN gateway
+      ansible.builtin.command:
+        argv: [ping, -4, -I, "{{ openvpn_client_interface }}", -c, '3', -W, '2', "{{ openvpn_client_gateway }}"]
+      register: openvpn_ping
+      changed_when: false
+      failed_when: false
+
+    - name: Check DNS through the VPN
+      ansible.builtin.command:
+        argv:
+          - dig
+          - -4
+          - -b
+          - "{{ openvpn_probe_route.stdout | regex_findall(' src ([0-9.]+)') | first }}"
+          - "@{{ openvpn_probe_ip }}"
+          - example.com
+          - A
+          - +time=3
+          - +tries=1
+          - +short
+      register: openvpn_dns
+      changed_when: false
+      failed_when: false
+
+    - name: Summarize the VPN test
+      ansible.builtin.debug:
+        msg:
+          interface: "{{ openvpn_client_interface }}"
+          https_successes: "{{ openvpn_https.results | selectattr('rc', 'equalto', 0) | list | length }}"
+          https_samples: "{{ openvpn_https.results | length }}"
+          egress_addresses: "{{ openvpn_egress }}"
+          gateway_icmp: "{{ 'reachable' if openvpn_ping.rc == 0 else 'no replies' }}"
+          dns: "{{ 'answered' if openvpn_dns.rc == 0 and openvpn_dns.stdout_lines | length > 0 else 'no answer' }}"
+      vars:
+        openvpn_egress: "{{ openvpn_https.results | selectattr('rc', 'equalto', 0) | map(attribute='stdout_lines') | flatten | select('match', '^ip=') | map('regex_replace', '^ip=', '') | unique | list }}"
+
+    - name: Require working HTTPS and DNS through the VPN
+      ansible.builtin.assert:
+        that:
+          - openvpn_https.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+          - openvpn_https.results | selectattr('stdout', 'search', '(?m)^ip=') | list | length == openvpn_https.results | length
+          - openvpn_expected_egress is not defined or (openvpn_https.results | selectattr('stdout', 'search', '(?m)^ip=' ~ (openvpn_expected_egress | regex_escape) ~ '$') | list | length == openvpn_https.results | length)
+          - openvpn_dns.rc == 0 and openvpn_dns.stdout_lines | length > 0
+        fail_msg: The VPN did not pass the HTTPS, egress address or DNS checks.
+
+  rescue:
+    - name: Read recent OpenVPN client logs
+      ansible.builtin.command:
+        argv: [journalctl, -u, "{{ openvpn_client_unit }}", -n, '45', --no-pager]
+      register: openvpn_client_log
+      changed_when: false
+
+    - name: Report the failed stage and the client journal
+      ansible.builtin.fail:
+        msg:
+          stage: "{{ ansible_failed_task.name }}"
+          journal: "{{ openvpn_client_log.stdout_lines }}"

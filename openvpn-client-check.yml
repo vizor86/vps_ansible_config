@@ -1,0 +1,14 @@
+---
+- name: Verify traffic through an installed OpenVPN client
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    openvpn_client_unit: openvpn-client@vps-test.service
+    openvpn_client_interface: tun-vps-test
+    openvpn_client_gateway: "{{ openvpn_gateway | default('10.8.0.1') }}"
+    openvpn_probe_ip: 1.1.1.1
+
+  tasks:
+    - name: Verify traffic through the OpenVPN client
+      ansible.builtin.import_tasks: tasks/verify-openvpn-client.yml

@@ -61,6 +61,13 @@ ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client.yml \
 
 На Ubuntu создаётся служба `openvpn-client@vps-test.service`. Через туннель идут VPN-подсеть и диагностический адрес `1.1.1.1`. Маршрут по умолчанию сохраняется. Плейбук проверяет маршрут через TUN, ICMP до шлюза `10.8.0.1`, DNS и пять HTTPS-запросов примерно за 40 секунд. Он сверяет внешний IP с `openvpn_expected_egress`, если параметр задан, и выводит журнал клиента при сбое. Чтобы отключить тестовый туннель после диагностики, выполните на клиенте `sudo systemctl disable --now openvpn-client@vps-test.service`.
 
+Для повторной проверки уже запущенного клиента используйте отдельный плейбук. Он не переустанавливает пакеты и не перезапускает службу.
+
+```sh
+ansible-playbook -i 'CLIENT_IP,' -u SSH_USER openvpn-client-check.yml \
+  -e ansible_port=2234 -e openvpn_expected_egress=VPS_PUBLIC_IP -k
+```
+
 ## Развёртывание L2TP/IPsec
 
 ```sh
