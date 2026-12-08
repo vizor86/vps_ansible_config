@@ -130,6 +130,20 @@ ansible-playbook -i ~/.config/vps-ansible/4vps-nl.yml l2tp-ipsec.yml -k
 
 В профиле Shadowrocket `sr.conf` хосты `dev.local` и его поддомены идут напрямую. Xray отклоняет VLESS-запросы к этим именам независимо от настройки `xray_block_ru`. Для доступа к ним устройство должно разрешать их имена и иметь доступ к локальной сети.
 
+## Сохранение журнала Ansible
+
+Чтобы сохранить результаты проверки в репозитории и передать их по имени файла, запустите из его корня:
+
+```sh
+mkdir -p ansible-logs
+ANSIBLE_LOG_PATH="$PWD/ansible-logs/openvpn-mac-check.log" \
+  ansible-playbook -i 'localhost,' openvpn-mac-check.yml -K \
+  -e openvpn_client_profile="$HOME/.config/vps-ansible/openvpn-client/client.ovpn" \
+  -e openvpn_expected_egress=VPS_PUBLIC_IP
+```
+
+Для другого плейбука добавьте `ANSIBLE_LOG_PATH` перед своей командой и выберите имя файла. При повторном запуске Ansible дописывает вывод в тот же файл. Папка `ansible-logs/` исключена из Git.
+
 ## Форматы ссылок
 
 ### Shadowrocket

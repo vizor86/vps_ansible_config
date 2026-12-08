@@ -11,3 +11,4 @@
 
 *.ovpn
 /openvpn-profiles/
+/ansible-logs/
