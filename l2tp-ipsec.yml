@@ -4,11 +4,11 @@
   become: true
   vars_prompt:
     - name: l2tp_psk
-      prompt: IPsec shared secret (at least 24 characters)
+      prompt: "IPsec shared secret (24–128 characters: A–Z, a–z, 0–9, _+=.@/-)"
       private: true
       confirm: true
     - name: l2tp_password
-      prompt: VPN account password (at least 12 characters)
+      prompt: "VPN account password (12–128 characters: A–Z, a–z, 0–9, _+=.@/-)"
       private: true
       confirm: true
   vars:
@@ -26,13 +26,27 @@
           - l2tp_account is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
           - l2tp_gateway is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
 
-    - name: Validate secrets before writing configuration
-      ansible.builtin.assert:
-        that:
-          - l2tp_psk is defined and l2tp_psk is match('^[A-Za-z0-9_+=.@/-]{24,128}$')
-          - l2tp_password is defined and l2tp_password is match('^[A-Za-z0-9_+=.@/-]{12,128}$')
-          - l2tp_psk != l2tp_password
+    - name: Check VPN credential requirements privately
+      ansible.builtin.set_fact:
+        l2tp_psk_valid: "{{ l2tp_psk | default('') | string is regex('[A-Za-z0-9_+=.@/-]{24,128}', match_type='fullmatch') }}"
+        l2tp_password_valid: "{{ l2tp_password | default('') | string is regex('[A-Za-z0-9_+=.@/-]{12,128}', match_type='fullmatch') }}"
+        l2tp_credentials_distinct: "{{ l2tp_psk | default('') | string != l2tp_password | default('') | string }}"
       no_log: true
+
+    - name: Report invalid VPN credentials
+      ansible.builtin.assert:
+        that: item.valid
+        fail_msg: "{{ item.message }}"
+        quiet: true
+      loop:
+        - valid: "{{ l2tp_psk_valid }}"
+          message: "PSK must contain 24–128 characters from A–Z, a–z, 0–9, or _+=.@/-."
+        - valid: "{{ l2tp_password_valid }}"
+          message: "VPN password must contain 12–128 characters from A–Z, a–z, 0–9, or _+=.@/-."
+        - valid: "{{ l2tp_credentials_distinct }}"
+          message: "Use different values for the IPsec PSK and the VPN password."
+      loop_control:
+        label: "{{ item.message }}"
 
     - name: Install strongSwan, xl2tpd, PPP and nftables
       ansible.builtin.apt:
