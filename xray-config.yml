@@ -1,4 +1,6 @@
 ---
+- import_playbook: xray-init.yml
+
 - name: Update Xray config file and restart service
   hosts: all
   become: true
@@ -7,6 +9,13 @@
     vless_network: "tcp"
     vless_flow: "xtls-rprx-vision"
   tasks:
+    - name: Queue Xray restart for a new certificate
+      ansible.builtin.debug:
+        msg: TLS certificate updated
+      changed_when: true
+      when: xray_certificate is changed
+      notify: Restart Xray service
+
     - name: Read the Xray service user
       command: systemctl show xray.service --property=User --value
       register: xray_service_user

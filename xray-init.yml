@@ -7,25 +7,37 @@
     stat:
       path: /etc/systemd/system/xray.service
     register: xray_service
-  - block:
-    - name: Install Xray server
-      shell: bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
-    - name: Generate TLS certificate
-      command:
-        argv:
-          - openssl
-          - req
-          - -x509
-          - -newkey
-          - rsa:2048
-          - -days
-          - "365"
-          - -nodes
-          - -keyout
-          - xray.key
-          - -out
-          - xray.crt
-          - -subj
-          - "/CN={{ vless_sni }}"
-        chdir: /usr/local/etc/xray
+  - name: Install Xray server
+    shell: bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
     when: not xray_service.stat.exists
+
+  - name: Check TLS private key
+    stat:
+      path: /usr/local/etc/xray/xray.key
+    register: xray_key
+
+  - name: Generate missing TLS private key
+    command:
+      cmd: openssl genrsa -out xray.key 2048
+      chdir: /usr/local/etc/xray
+      creates: xray.key
+    when: not xray_key.stat.exists
+
+  - name: Issue certificate if missing or the key was recreated
+    command:
+      argv:
+        - openssl
+        - req
+        - -x509
+        - -new
+        - -key
+        - xray.key
+        - -days
+        - "365"
+        - -out
+        - xray.crt
+        - -subj
+        - "/CN={{ vless_sni }}"
+      chdir: /usr/local/etc/xray
+      creates: "{{ 'xray.crt' if xray_key.stat.exists else omit }}"
+    register: xray_certificate
