@@ -47,20 +47,22 @@
           - vless_cert_pin is match('^[0-9a-f]{64}$')
         fail_msg: "OpenSSL did not return a valid SHA-256 certificate fingerprint."
 
-    # ===== Формируем VLESS URL одной строкой, без пробелов =====
-    - name: Build final VLESS URL
-      set_fact:
-        vless_url: >-
-          {{ 'vless://' ~ UUIDs[0].id ~ '@' ~ ansible_host ~ ':' ~ (vless_port | string) ~
+    - name: Show VLESS URL for each client
+      vars:
+        server_name: "{{ vless_remark | default(inventory_hostname) }}"
+        profile_name: "{{ server_name ~ ' - ' ~ client.name if UUIDs | length > 1 else server_name }}"
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'vless://' ~ client.id ~ '@' ~ ansible_host ~ ':' ~ (vless_port | string) ~
           '?security=tls&type=' ~ vless_network ~
           '&encryption=none&flow=' ~ vless_flow ~
           '&sni=' ~ vless_sni ~
           '&pcs=' ~ vless_cert_pin ~
-          '#' ~ (vless_remark | default(inventory_hostname)) }}
-
-    - name: Show final VLESS URL
-      debug:
-        msg: "{{ vless_url }}"
+          '#' ~ (profile_name | urlencode) }}
+      loop: "{{ UUIDs }}"
+      loop_control:
+        loop_var: client
+        label: "{{ client.name }}"
 
   handlers:
     - name: Restart Xray service
