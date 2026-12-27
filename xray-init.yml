@@ -7,6 +7,21 @@
     stat:
       path: /etc/systemd/system/xray.service
     register: xray_service
+
+  - name: Install Xray prerequisites on Debian and Ubuntu
+    ansible.builtin.apt:
+      name:
+        - ca-certificates
+        - curl
+        - openssl
+        - unzip
+      state: present
+      update_cache: true
+      lock_timeout: 180
+    when:
+      - not xray_service.stat.exists
+      - ansible_facts['os_family'] == 'Debian'
+
   - name: Install Xray server
     shell: bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
     when: not xray_service.stat.exists
