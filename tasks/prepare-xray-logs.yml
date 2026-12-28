@@ -1,0 +1,52 @@
+---
+- name: Read the Xray service user
+  ansible.builtin.command: systemctl show xray.service --property=User --value
+  register: xray_service_user
+  changed_when: false
+  check_mode: false
+
+- name: Install logrotate
+  ansible.builtin.apt:
+    name: logrotate
+    state: present
+    lock_timeout: 180
+
+- name: Restrict the log directory to Xray
+  ansible.builtin.file:
+    path: /var/log/xray
+    state: directory
+    owner: "{{ (xray_service_user.stdout | trim) or 'root' }}"
+    mode: '0700'
+
+- name: Create logs before root validates the configuration
+  ansible.builtin.file:
+    path: "/var/log/xray/{{ item }}.log"
+    state: touch
+    owner: "{{ (xray_service_user.stdout | trim) or 'root' }}"
+    mode: '0600'
+    access_time: preserve
+    modification_time: preserve
+  loop: [access, error]
+  notify: Restart Xray service
+
+- name: Rotate Xray logs without restarting active sessions
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/xray
+    mode: '0644'
+    validate: /usr/sbin/logrotate -d %s
+    content: |
+      /var/log/xray/access.log /var/log/xray/error.log {
+          daily
+          rotate 3
+          maxage 3
+          compress
+          missingok
+          notifempty
+          copytruncate
+      }
+
+- name: Enable scheduled log rotation
+  ansible.builtin.systemd:
+    name: logrotate.timer
+    enabled: true
+    state: started

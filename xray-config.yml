@@ -29,15 +29,29 @@
         mode: '0600'
       notify: Restart Xray service
 
+    - name: Preserve the server's logging settings across deployments
+      ansible.builtin.import_tasks: tasks/read-xray-config.yml
+
     - name: Copy configuration file
       diff: false
       template:
         src: config.json.j2
         dest: /usr/local/etc/xray/config.json
+        validate: /usr/local/bin/xray run -test -format json -config %s
         owner: root
         group: root
         mode: '0644'
       notify: Restart Xray service
+
+    - name: Apply pending restarts before returning client links
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify that Xray accepts TCP connections
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ vless_port }}"
+        timeout: 15
+      when: not ansible_check_mode
 
     # ===== Динамически получаем SHA-256 отпечаток сертификата =====
     - name: Get certificate SHA-256 fingerprint
@@ -57,6 +71,7 @@
         fail_msg: "OpenSSL did not return a valid SHA-256 certificate fingerprint."
 
     - name: Show VLESS URL for each client
+      tags: [client_links]
       vars:
         server_name: "{{ vless_remark | default(inventory_hostname) }}"
         profile_name: "{{ server_name ~ ' - ' ~ client.name if UUIDs | length > 1 else server_name }}"

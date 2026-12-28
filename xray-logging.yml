@@ -1,0 +1,60 @@
+---
+- name: Manage Xray file logging
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    xray_log_settings:
+      access: /var/log/xray/access.log
+      error: /var/log/xray/error.log
+      loglevel: warning
+      maskAddress: half
+  tasks:
+    - name: Require exactly one logging mode
+      ansible.builtin.assert:
+        that:
+          - "ansible_run_tags | intersect(['enable', 'disable']) | length == 1"
+        fail_msg: "Specify either --tags enable or --tags disable"
+      tags: always
+
+    - name: Read current server settings
+      ansible.builtin.import_tasks: tasks/read-xray-config.yml
+      tags: [enable, disable]
+
+    - name: Require an existing Xray server
+      ansible.builtin.assert:
+        that: xray_current_config.inbounds | default([]) | length > 0
+        fail_msg: Run xray-config.yml first
+      tags: [enable, disable]
+
+    - name: Prepare log files and rotation
+      ansible.builtin.import_tasks: tasks/prepare-xray-logs.yml
+      tags: enable
+
+    - name: Update only the logging section
+      vars:
+        enabled: "{{ 'enable' in ansible_run_tags }}"
+        without_log: "{{ xray_current_config | dict2items | rejectattr('key', 'equalto', 'log') | list | items2dict }}"
+        updated: "{{ xray_current_config | combine({'log': xray_log_settings}) if enabled else without_log }}"
+      ansible.builtin.copy:
+        dest: /usr/local/etc/xray/config.json
+        content: "{{ updated | to_nice_json }}\n"
+        validate: /usr/local/bin/xray run -test -format json -config %s
+      when: updated != xray_current_config
+      diff: false
+      no_log: true
+      notify: Restart Xray service
+      tags: [enable, disable]
+
+  handlers:
+    - name: Restart Xray service
+      ansible.builtin.systemd:
+        name: xray
+        state: restarted
+      notify: Check Xray listener
+
+    - name: Check Xray listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ xray_current_config.inbounds[0].port }}"
+        timeout: 15

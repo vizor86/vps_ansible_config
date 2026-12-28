@@ -130,6 +130,22 @@ ansible-playbook -i ~/.config/vps-ansible/4vps-nl.yml l2tp-ipsec.yml -k
 
 В профиле Shadowrocket `sr.conf` хосты `dev.local` и его поддомены идут напрямую. Xray отклоняет VLESS-запросы к этим именам независимо от настройки `xray_block_ru`. Для доступа к ним устройство должно разрешать их имена и иметь доступ к локальной сети.
 
+## Журналы Xray
+
+После развёртывания выберите одну команду для нужного inventory.
+
+```sh
+ansible-playbook -i inventories/hostsvds-2.yml xray-logging.yml --tags enable -k
+ansible-playbook -i inventories/hostsvds-2.yml xray-logging.yml --tags disable -k
+```
+
+При смене режима Xray перезапускается. Обычный запуск `xray-config.yml`
+сохраняет секцию `log` с сервера. Включение заменяет её настройками для
+`/var/log/xray/access.log` и `/var/log/xray/error.log`. Журнал подключений
+содержит имена клиентов и адреса назначения. Ротация ежедневная, до трёх архивов.
+Отключение удаляет секцию `log` и возвращает штатный вывод службы в journald.
+Существующие файлы и правило ротации сохраняются.
+
 ## Сохранение журнала Ansible
 
 Чтобы сохранить результаты проверки в репозитории и передать их по имени файла, запустите из его корня:

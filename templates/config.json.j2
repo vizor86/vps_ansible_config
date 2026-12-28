@@ -1,4 +1,7 @@
 {
+{% if 'log' in xray_current_config %}
+  "log": {{ xray_current_config.log | to_json }},
+{% endif %}
   "inbounds": [
     {
       "port": 443,

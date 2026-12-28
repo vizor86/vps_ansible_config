@@ -1,0 +1,17 @@
+---
+- name: Check for an existing Xray configuration
+  ansible.builtin.stat:
+    path: /usr/local/etc/xray/config.json
+  register: xray_config_file
+
+- name: Read current configuration
+  ansible.builtin.slurp:
+    src: /usr/local/etc/xray/config.json
+  when: xray_config_file.stat.exists
+  register: xray_config_data
+  no_log: true
+
+- name: Parse configuration without exposing client credentials
+  ansible.builtin.set_fact:
+    xray_current_config: "{{ (xray_config_data.content | default('') | b64decode | trim or '{}') | from_json }}"
+  no_log: true
